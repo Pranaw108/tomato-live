@@ -4,6 +4,8 @@ Order dispatch and live tracking backend. Interactive API docs are at `/docs`.
 
 **Stack:** Node 22+, TypeScript, Fastify, PostgreSQL, Redis (GEO, pub/sub, BullMQ).
 
+**Live:** https://tomato-live-sigma.vercel.app (API docs at [/docs](https://tomato-live-sigma.vercel.app/docs))
+
 ## Run it
 
 ```bash
