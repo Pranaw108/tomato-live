@@ -1,29 +1,19 @@
-import { Queue, Worker } from 'bullmq';
 import type pg from 'pg';
 import { config } from '../config.js';
 import { pool, tx } from '../db.js';
 import { AppError } from '../errors.js';
 import { distanceKm, nearbyRiders, removeOfflineRiders, type Point } from '../geo.js';
-import { createRedis } from '../redis.js';
+import { consume, enqueue, type Job } from '../queue.js';
+import { redis } from '../redis.js';
 import { lockOrder, recordEvent, releaseSlot, type OrderRow } from './order-store.js';
 import { announceOrder } from './tracking.js';
 
-const QUEUE = 'dispatch';
 const RETRY_EXPIRED_AFTER = '2 minutes';
 const BATCH_DROP_KM = 2;
+const RETRY_SECONDS = 5;
+const RETRY_FOR = '10 minutes';
 
-type Job = { kind: 'dispatch'; orderId: string } | { kind: 'expire'; offerId: string };
-
-let queue: Queue<Job> | undefined;
-const getQueue = () =>
-  (queue ??= new Queue<Job>(QUEUE, {
-    connection: createRedis(),
-    defaultJobOptions: { removeOnComplete: true, removeOnFail: 100, attempts: 3, backoff: { type: 'fixed', delay: 500 } },
-  }));
-
-export async function enqueueDispatch(orderId: string): Promise<void> {
-  await getQueue().add('dispatch', { kind: 'dispatch', orderId });
-}
+export const enqueueDispatch = (orderId: string) => enqueue({ kind: 'dispatch', orderId });
 
 /** Releases a timed-out offer and frees the rider's slot. Returns the order id if it expired one. */
 export async function expireOffer(offerId: string): Promise<string | null> {
@@ -107,9 +97,7 @@ export async function dispatchOrder(orderId: string): Promise<{ offerId: string;
     return null;
   });
 
-  if (offer) {
-    await getQueue().add('expire', { kind: 'expire', offerId: offer.offerId }, { delay: config.offerTtlSeconds * 1000 + 50 });
-  }
+  if (offer) await enqueue({ kind: 'expire', offerId: offer.offerId }, config.offerTtlSeconds + 1);
   return offer;
 }
 
@@ -160,20 +148,36 @@ export async function sweep(): Promise<void> {
   for (const row of waiting.rows) await enqueueDispatch(row.id);
 }
 
-export function startDispatchWorker(): () => Promise<void> {
-  const worker = new Worker<Job>(
-    QUEUE,
-    async ({ data }) => {
-      if (data.kind === 'dispatch') await dispatchOrder(data.orderId);
-      else {
-        const orderId = await expireOffer(data.offerId);
-        if (orderId) await enqueueDispatch(orderId);
-      }
-    },
-    { connection: createRedis(), concurrency: config.workerConcurrency },
+/** No sweeper timer on Vercel, so an order that found no rider queues its own next try. */
+async function retryLater(orderId: string): Promise<void> {
+  const { rowCount } = await pool.query(
+    `SELECT 1 FROM orders o WHERE o.id = $1 AND o.status = 'READY' AND o.rider_id IS NULL
+        AND NOT EXISTS (SELECT 1 FROM offers f WHERE f.order_id = o.id AND f.status = 'PENDING')
+        AND EXISTS (SELECT 1 FROM order_events e WHERE e.order_id = o.id AND e.type = 'READY' AND e.at > now() - $2::interval)`,
+    [orderId, RETRY_FOR],
   );
-  worker.on('failed', (job, err) => console.error('dispatch job failed', job?.data, err));
+  if (!rowCount) return;
+  // One retry chain per order, however many jobs asked.
+  const first = await redis.set(`retry:${orderId}`, '1', 'EX', RETRY_SECONDS - 1, 'NX');
+  if (first) await enqueue({ kind: 'dispatch', orderId }, RETRY_SECONDS);
+}
 
+export async function handleJob(job: Job): Promise<void> {
+  if (job.kind === 'expire') {
+    const orderId = await expireOffer(job.offerId);
+    if (orderId) await enqueueDispatch(orderId);
+  } else if (!(await dispatchOrder(job.orderId)) && config.serverless) {
+    await retryLater(job.orderId);
+  }
+}
+
+/** Backstop on Vercel: rider pings trigger the sweep, at most once per interval. */
+export async function sweepIfDue(): Promise<void> {
+  if (await redis.set('sweep:lock', '1', 'PX', config.sweepMs, 'NX')) await sweep();
+}
+
+export function startDispatchWorker(): () => Promise<void> {
+  const stopConsumer = consume(handleJob);
   let running = false;
   const timer = setInterval(() => {
     if (running) return;
@@ -185,8 +189,6 @@ export function startDispatchWorker(): () => Promise<void> {
 
   return async () => {
     clearInterval(timer);
-    await worker.close();
-    await queue?.close();
-    queue = undefined;
+    await stopConsumer();
   };
 }

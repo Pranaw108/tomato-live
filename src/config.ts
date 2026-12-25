@@ -9,6 +9,7 @@ function secret(name: string, devValue: string): string {
 }
 
 export const config = {
+  serverless: Boolean(process.env.VERCEL),
   port: num('PORT', 3000),
   databaseUrl: process.env.DATABASE_URL ?? 'postgres://postgres:tomato@127.0.0.1:55470/tomato',
   redisUrl: process.env.REDIS_URL ?? 'redis://127.0.0.1:56390',

@@ -157,9 +157,27 @@ The model path has not been tested against the live API yet; automated tests cov
 
 ## Deploy
 
-`render.yaml` creates the web service, Postgres and Redis on Render. In the Render dashboard choose
-**New > Blueprint** and select this repo. Free plans sleep when idle and the free database expires, so check the
-current limits before a demo.
+### Vercel
+
+Vercel has no always-running process, so the same code runs differently there:
+
+| Part | Docker / local | Vercel |
+|---|---|---|
+| Queue and worker | BullMQ | Vercel Queues (beta), consumer in `api/queue.js` |
+| Offer timeout | delayed BullMQ job | delayed queue message |
+| No free rider | sweeper every 3 s | retry message every 5 s for 10 minutes, then rider pings trigger a sweep |
+| Tracking stream | stays open | closes after 300 s; `EventSource` reconnects and gets a new snapshot |
+
+1. `vercel link`
+2. Add Postgres (Neon) and Redis (Upstash) from the project's Storage tab, both in Singapore (`sin1`).
+   `DATABASE_URL` must be the pooled URL and `REDIS_URL` the `rediss://` URL.
+3. Set the variables below, plus `NODEJS_HELPERS=0` so the webhook receives the raw body.
+4. `vercel deploy --prod`
+
+### Render or any Docker host
+
+`render.yaml` creates the web service, Postgres and Redis on Render (**New > Blueprint**). Free plans sleep when
+idle and the free database expires, so check the current limits before a demo.
 
 | Variable | Purpose |
 |---|---|

@@ -21,6 +21,8 @@
     "@fastify/rate-limit": "^11.3.1",
     "@fastify/swagger": "^9.10.0",
     "@fastify/swagger-ui": "^6.1.5",
+    "@vercel/functions": "^4.0.8",
+    "@vercel/queue": "^0.12.1",
     "bullmq": "^6.9.1",
     "fastify": "^5.12.10",
     "ioredis": "^6.2.0",

@@ -1,8 +1,11 @@
 import { readFile } from 'node:fs/promises';
+import { attachDatabasePool } from '@vercel/functions';
 import pg from 'pg';
 import { config } from './config.js';
 
-export const pool = new pg.Pool({ connectionString: config.databaseUrl, max: 20 });
+export const pool = new pg.Pool({ connectionString: config.databaseUrl, max: config.serverless ? 5 : 20 });
+// Lets Vercel close idle connections before it freezes an instance.
+if (config.serverless) attachDatabasePool(pool);
 pool.on('error', (err) => console.error('idle database connection failed', err));
 
 export type Db = pg.PoolClient | pg.Pool;

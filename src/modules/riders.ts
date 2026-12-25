@@ -1,9 +1,11 @@
+import { waitUntil } from '@vercel/functions';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { requireRole } from '../auth.js';
+import { config } from '../config.js';
 import { pool } from '../db.js';
 import { forbidden } from '../errors.js';
 import { saveLocation } from '../geo.js';
-import { acceptOffer } from './dispatch.js';
+import { acceptOffer, sweepIfDue } from './dispatch.js';
 import { findOrder, toOrderJson } from './order-store.js';
 import { announceLocation } from './tracking.js';
 
@@ -40,6 +42,8 @@ export async function riderRoutes(app: FastifyInstance): Promise<void> {
       const riderId = assertSelf(request);
       await saveLocation(riderId, request.body);
       await announceLocation(riderId, request.body);
+      // Runs after the response, so dispatch work never delays the ping.
+      if (config.serverless) waitUntil(sweepIfDue().catch((err) => request.log.error({ err }, 'sweep failed')));
       return { ok: true };
     },
   );
